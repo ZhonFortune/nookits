@@ -29,8 +29,7 @@
       }
     },
     "resources": {
-      "generated/runtime/": "runtime/",
-      "../assets/example/": "examples/"
+      "generated/runtime/": "runtime/"
     }
   }
 }

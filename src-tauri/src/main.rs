@@ -159,26 +159,27 @@ fn save_preferences(state: &State, preferences: &Preferences) -> Result<()> {
     Ok(())
 }
 
-fn initialize_scripts(scripts: &Path, examples: &Path) -> std::io::Result<()> {
-    let first_start = !scripts.try_exists()?;
+fn initialize_scripts(scripts: &Path, preferences_path: &Path) -> std::io::Result<()> {
+    const DEFAULT_SCRIPTS: &[(&str, &[u8])] = &[
+        (
+            "Gen 16Bit Random Password.js",
+            include_bytes!("../../assets/example/Gen 16Bit Random Password.js"),
+        ),
+        (
+            "Gen 64Bit Token.js",
+            include_bytes!("../../assets/example/Gen 64Bit Token.js"),
+        ),
+    ];
+
+    let first_start = !scripts.try_exists()? && !preferences_path.try_exists()?;
     fs::create_dir_all(scripts)?;
     if !first_start {
         return Ok(());
     }
 
-    for entry in fs::read_dir(examples)? {
-        let entry = entry?;
-        let path = entry.path();
-        if !entry.file_type()?.is_file()
-            || !path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("js"))
-        {
-            continue;
-        }
-
-        let content = fs::read(&path)?;
-        let target = scripts.join(entry.file_name());
-        match OpenOptions::new().write(true).create_new(true).open(target) {
-            Ok(mut file) => file.write_all(&content)?,
+    for &(name, content) in DEFAULT_SCRIPTS {
+        match OpenOptions::new().write(true).create_new(true).open(scripts.join(name)) {
+            Ok(mut file) => file.write_all(content)?,
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         }
@@ -400,8 +401,8 @@ fn main() {
             }
             let data = dirs::home_dir().ok_or("Unable to locate home directory")?.join(DATA_DIRECTORY);
             let scripts = data.join(SCRIPTS_DIRECTORY);
-            initialize_scripts(&scripts, &app.path().resource_dir()?.join("examples"))?;
             let preferences_path = data.join("settings.json");
+            initialize_scripts(&scripts, &preferences_path)?;
             let preferences = if preferences_path.exists() {
                 let preferences: Preferences = serde_json::from_slice(&fs::read(&preferences_path)?)?;
                 if !["en", "zh-CN"].contains(&preferences.language.as_str()) { return Err("Unsupported saved language".into()); }
