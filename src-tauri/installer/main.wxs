@@ -42,9 +42,9 @@
         <Property Id="LAUNCHAPPARGS" Secure="yes" />
 
         {{#if allow_downgrades}}
-            <MajorUpgrade Schedule="afterInstallExecute" AllowDowngrades="yes" />
+            <MajorUpgrade Schedule="afterInstallInitialize" AllowDowngrades="yes" />
         {{else}}
-            <MajorUpgrade Schedule="afterInstallExecute" DowngradeErrorMessage="!(loc.DowngradeErrorMessage)" AllowSameVersionUpgrades="yes" />
+            <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="!(loc.DowngradeErrorMessage)" AllowSameVersionUpgrades="yes" />
         {{/if}}
 
         <InstallExecuteSequence>
@@ -239,6 +239,9 @@
             {{#each resource_file_ids as |resource_file_id| ~}}
                 <ComponentRef Id="{{ resource_file_id }}"/>
             {{/each~}}
+            {{#each binaries as |bin| ~}}
+                <ComponentRef Id="{{ bin.id }}"/>
+            {{/each~}}
 
             {{#if enable_elevated_update_task}}
                 <ComponentRef Id="UpdateTask" />
@@ -262,9 +265,6 @@
                 Level="1"
                 Absent="allow">
             <ComponentRef Id="Path"/>
-            {{#each binaries as |bin| ~}}
-            <ComponentRef Id="{{ bin.id }}"/>
-            {{/each~}}
             </Feature>
         </Feature>
 

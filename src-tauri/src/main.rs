@@ -129,7 +129,10 @@ fn show_about(app: &AppHandle) {
     let language = app.state::<State>().preferences.lock().unwrap().language.clone();
     let text = strings(&language);
     let repository = env!("NOOKIT_GITHUB_URL");
-    let content = format!("Nookits {}\n\n{}", app.package_info().version, text["aboutDescription"]);
+    let version = option_env!("NOOKITS_DEV_VERSION")
+        .map(str::to_owned)
+        .unwrap_or_else(|| app.package_info().version.to_string());
+    let content = format!("Nookits {version}\n\n{}", text["aboutDescription"]);
     let handle = app.clone();
     app.dialog().message(content).title(&text["about"])
         .buttons(MessageDialogButtons::OkCancelCustom(
@@ -272,9 +275,13 @@ fn run_script(app: &AppHandle, script: PathBuf) -> Result<()> {
     let result = (|| -> Result<_> {
         let executable = std::env::current_exe()?.parent().ok_or("Missing executable directory")?
             .join(format!("nookits-node{}", std::env::consts::EXE_SUFFIX));
-        let executable = dunce::canonicalize(executable)?;
-        let runner = dunce::canonicalize(app.path().resource_dir()?.join("runtime/runtime.mjs"))?;
-        let script_path = dunce::canonicalize(&script)?;
+        let resolve = |path: &Path, name: &str| {
+            dunce::canonicalize(path)
+                .map_err(|error| format!("Unable to locate {name} at {}: {error}", path.display()))
+        };
+        let executable = resolve(&executable, "the bundled Node.js runtime")?;
+        let runner = resolve(&app.path().resource_dir()?.join("runtime/runtime.mjs"), "the script runner")?;
+        let script_path = resolve(&script, "the selected script")?;
         let data = dunce::canonicalize(&state.data)?;
         let scripts_root = dunce::canonicalize(data.join(SCRIPTS_DIRECTORY))?;
         if !script_path.starts_with(&scripts_root) || !script_path.is_file() {
