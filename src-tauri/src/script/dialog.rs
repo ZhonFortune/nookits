@@ -241,7 +241,7 @@ fn show(app: &AppHandle, options: Options, owner: Arc<AtomicBool>, reply: Sender
     *app.state::<Dialogs>().0.lock().unwrap() = Some(Session { label: label.clone(), owner, reply });
 
     #[cfg(windows)]
-    let placement = crate::tray_menu::position_dialog(&window);
+    let placement = crate::tray::menu::position_dialog(&window);
     #[cfg(not(windows))]
     let placement = window.center();
     if let Err(error) = placement.and_then(|_| window.show()).and_then(|_| window.set_focus()) {
@@ -276,9 +276,9 @@ pub(crate) fn finish_script_dialog(window: WebviewWindow, value: Value) -> Resul
 
 pub(crate) fn assets(request: Request<Vec<u8>>) -> Response<&'static [u8]> {
     let (content_type, bytes): (&str, &[u8]) = match request.uri().path() {
-        "/index.html" => ("text/html; charset=utf-8", include_bytes!("../../assets/dialog/index.html")),
-        "/dialog.css" => ("text/css; charset=utf-8", include_bytes!("../../assets/dialog/dialog.css")),
-        "/dialog.js" => ("text/javascript; charset=utf-8", include_bytes!("../../assets/dialog/dialog.js")),
+        "/index.html" => ("text/html; charset=utf-8", include_bytes!("../../../assets/dialog/index.html")),
+        "/dialog.css" => ("text/css; charset=utf-8", include_bytes!("../../../assets/dialog/dialog.css")),
+        "/dialog.js" => ("text/javascript; charset=utf-8", include_bytes!("../../../assets/dialog/dialog.js")),
         _ => return Response::builder().status(404).body(&[][..]).unwrap(),
     };
     Response::builder()

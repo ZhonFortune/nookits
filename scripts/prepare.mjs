@@ -16,19 +16,19 @@ const frontend = join(root, 'src-tauri', 'generated', 'frontend');
 await mkdir(frontend, { recursive: true });
 await cp(join(root, 'assets', 'index.html'), join(frontend, 'index.html'));
 await mkdir(installer, { recursive: true });
-const installerLocales = new Map([['en-US', 'en'], ['zh-CN', 'zh-CN']]);
+const installerLocales = ['en-US', 'zh-CN'];
 const escapeXml = (value) => value.replace(/[&<>"']/g, (character) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;',
 })[character]);
-for (const [culture, locale] of installerLocales) {
+for (const locale of installerLocales) {
   const text = JSON.parse(await readFile(join(root, 'locales', `${locale}.json`), 'utf8'));
   const entries = Object.entries(text).filter(([key]) => key.startsWith('installer'));
   const strings = entries.map(([key, value]) => {
     if (typeof value !== 'string' || !value.trim()) throw new Error(`Invalid installer translation: ${locale}/${key}`);
     return `  <String Id="${key}">${escapeXml(value)}</String>`;
   });
-  await writeFile(join(installer, `${culture}.wxl`),
-    `<?xml version="1.0" encoding="utf-8"?>\n<WixLocalization Culture="${culture}" xmlns="http://schemas.microsoft.com/wix/2006/localization">\n${strings.join('\n')}\n</WixLocalization>\n`);
+  await writeFile(join(installer, `${locale}.wxl`),
+    `<?xml version="1.0" encoding="utf-8"?>\n<WixLocalization Culture="${locale}" xmlns="http://schemas.microsoft.com/wix/2006/localization">\n${strings.join('\n')}\n</WixLocalization>\n`);
 }
 const config = JSON.parse(await readFile(join(root, 'src-tauri', 'tauri.conf.json'), 'utf8'));
 const fragment = await readFile(join(root, 'src-tauri', 'installer', 'uninstall.wxs'), 'utf8');

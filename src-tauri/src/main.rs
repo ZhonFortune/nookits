@@ -8,9 +8,9 @@ use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use tauri_plugin_opener::OpenerExt;
 
+mod script;
 #[cfg(windows)]
-mod tray_menu;
-mod script_dialog;
+mod tray;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const INSTALLER_EXIT_ARGUMENT: &str = "--installer-exit";
@@ -93,7 +93,7 @@ struct State {
 fn strings(language: &str) -> HashMap<String, String> {
     serde_json::from_str(if language == "zh-CN" {
         include_str!("../../locales/zh-CN.json")
-    } else { include_str!("../../locales/en.json") }).expect("valid bundled translations")
+    } else { include_str!("../../locales/en-US.json") }).expect("valid bundled translations")
 }
 
 fn message(app: &AppHandle, key: &str) {
@@ -298,7 +298,7 @@ fn run_script(app: &AppHandle, script: PathBuf) -> Result<()> {
         Ok(child) => child,
         Err(error) => { state.running.lock().unwrap().remove(&script); return Err(error); }
     };
-    let dialogs = script_dialog::Client::new(app.clone(), child.stdin.take().expect("piped script input"));
+    let dialogs = script::dialog::Client::new(app.clone(), child.stdin.take().expect("piped script input"));
     if let Some(pipe) = child.stdout.take() { capture_output(pipe, log.clone(), dialogs.output_handler()); }
     if let Some(pipe) = child.stderr.take() { capture_output(pipe, log.clone(), |_| false); }
     let child = Arc::new(Mutex::new(child));
@@ -375,9 +375,9 @@ fn main() {
         return;
     }
     tauri::Builder::default()
-        .manage(script_dialog::Dialogs::default())
-        .register_uri_scheme_protocol(script_dialog::SCHEME, |_, request| script_dialog::assets(request))
-        .invoke_handler(tauri::generate_handler![script_dialog::finish_script_dialog])
+        .manage(script::dialog::Dialogs::default())
+        .register_uri_scheme_protocol(script::dialog::SCHEME, |_, request| script::dialog::assets(request))
+        .invoke_handler(tauri::generate_handler![script::dialog::finish_script_dialog])
         .plugin(tauri_plugin_single_instance::init(|app, arguments, _| {
             if arguments.iter().skip(1).any(|argument| argument == INSTALLER_EXIT_ARGUMENT) {
                 quit(app);
@@ -420,7 +420,7 @@ fn main() {
                 .tooltip("Nookits").show_menu_on_left_click(!cfg!(windows));
             #[cfg(windows)]
             let tray_builder = tray_builder.on_tray_icon_event(|tray, event| {
-                if let Err(error) = tray_menu::show_on_click(tray, event) {
+                if let Err(error) = tray::menu::show_on_click(tray, event) {
                     eprintln!("{error}");
                 }
             });

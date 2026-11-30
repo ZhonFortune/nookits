@@ -16,7 +16,7 @@ use windows_sys::Win32::{
     },
 };
 
-use crate::State;
+use crate::{script::dialog, State};
 
 enum Edge {
     Left,
@@ -170,9 +170,9 @@ pub(crate) fn position_dialog(window: &WebviewWindow) -> tauri::Result<()> {
     let client = window.inner_size()?;
     let border_width = border.width.saturating_sub(client.width) as i32;
     let border_height = border.height.saturating_sub(client.height) as i32;
-    let width = ((crate::script_dialog::WIDTH * scale).round() as i32)
+    let width = ((dialog::WIDTH * scale).round() as i32)
         .min((available_width - border_width).max(1));
-    let height = ((crate::script_dialog::HEIGHT * scale).round() as i32)
+    let height = ((dialog::HEIGHT * scale).round() as i32)
         .min((available_height - border_height).max(1));
     let outer_width = width + border_width;
     let outer_height = height + border_height;

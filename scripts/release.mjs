@@ -107,7 +107,7 @@ if (mode === 'validate') {
     const metadata = await readJson('package.json');
     const lock = await readJson('package-lock.json');
     const config = await readJson('src-tauri/tauri.conf.json');
-    const english = await readJson('locales/en.json');
+    const english = await readJson('locales/en-US.json');
     metadata.version = version;
     metadata.description = english.aboutDescription;
     lock.version = version;
