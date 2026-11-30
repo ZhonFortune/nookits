@@ -103,7 +103,10 @@ async function run() {
   }
   const jiti = createJiti(script, { fsCache: false, moduleCache: false });
   const source = readFileSync(script, 'utf8').replace(/^\uFEFF/, '').trim().replace(/;\s*$/, '');
-  const entry = jiti.evalModule(`module.exports = (${source}\n);`, { filename: script });
+  const entry = jiti.evalModule(`module.exports = (${source}\n);`, {
+    filename: script,
+    forceTranspile: true,
+  });
   const manual = typeof entry === 'function' ? entry : entry?.run;
   if (typeof manual !== 'function') throw new TypeError('The script must contain a function or define a run function.');
   const handlers = typeof entry === 'object' ? entry.handlers : undefined;

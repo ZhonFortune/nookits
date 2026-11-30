@@ -255,6 +255,7 @@ fn show(app: &AppHandle, options: Options, owner: Arc<AtomicBool>, reply: Respon
         .resizable(false)
         .maximizable(false)
         .minimizable(false)
+        .always_on_top(true)
         .skip_taskbar(true)
         .visible(false)
         .devtools(false)

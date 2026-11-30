@@ -12,7 +12,7 @@
 | `main.scriptsDir` | 当前脚本所在文件夹的绝对路径，也是脚本的工作目录。 |
 | `main.scriptPath` | 当前脚本文件的绝对路径。 |
 | `main.require(id)` | 加载 Node.js 模块。相对路径以当前脚本文件为基准。 |
-| `main.dialog(options)` | 在托盘旁打开对话框，用 `await` 获取结果。 |
+| `main.dialog(options)` | 在托盘旁打开置顶对话框，用 `await` 获取结果。 |
 | `main.storage` | 读取和写入当前脚本的持久化 JSON 数据。 |
 | `main.scheduler` | 注册、查看和移除当前脚本的后台调度。 |
 | `main.trigger` | 后台运行时为 `{ id, handler, payload, scheduledAt }`；托盘启动时为 `undefined`。 |
@@ -25,7 +25,7 @@
 - `await main.storage.set(key, value)`：原子替换该键的 JSON 值，保存成功后才返回。
 - `await main.storage.update(key, updater)`：将当前值交给 `updater`，保存并返回新值。发生并发修改时可能重新调用 `updater`，不要在回调内做外部操作或写入存储。
 
-存储键必须为 1–256 UTF-8 字节。值使用 JSON 表示，结构和版本由脚本自行定义。脚本以其相对于脚本目录的路径为标识；重命名或移动脚本不会自动迁移数据或注册。不要直接修改 `.nookits/scriptData` 或在其中保存登录凭据。
+存储键必须为 1–256 UTF-8 字节。值使用 JSON 表示，结构和版本由脚本自行定义。脚本以其相对于脚本目录的路径为标识；重命名或移动脚本不会自动迁移数据或注册。不要直接修改 `.nookits/data` 或在其中保存登录凭据。
 
 ## 后台调度
 
