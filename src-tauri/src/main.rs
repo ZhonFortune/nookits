@@ -8,12 +8,16 @@ use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use tauri_plugin_opener::OpenerExt;
 
+#[cfg(windows)]
+mod tray_menu;
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const INSTALLER_EXIT_ARGUMENT: &str = "--installer-exit";
 const INSTALLER_REMOVE_USER_DATA_ARGUMENT: &str = "--installer-remove-user-data";
 const DATA_DIRECTORY: &str = ".nookits";
 const SCRIPTS_DIRECTORY: &str = "scripts";
 const RUNTIME_LOG: &str = "runtime.log";
+const TRAY_ID: &str = "main";
 
 fn write_log(output: &mut impl Write, content: &str) -> std::io::Result<()> {
     let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f %:z");
@@ -71,6 +75,8 @@ struct State {
     running: Mutex<HashSet<PathBuf>>,
     children: Mutex<Vec<Arc<Mutex<Child>>>>,
     scripts: Mutex<HashMap<String, PathBuf>>,
+    #[cfg(windows)]
+    tray_menu: Mutex<Option<Menu<tauri::Wry>>>,
 }
 
 fn strings(language: &str) -> HashMap<String, String> {
@@ -177,8 +183,8 @@ fn refresh(app: &AppHandle) -> Result<()> {
         .collect::<Vec<_>>();
     paths.sort_by_key(|path| path.file_name().map(|name| name.to_string_lossy().to_lowercase()));
     let mut scripts = HashMap::new();
-    for (index, path) in paths.into_iter().enumerate() {
-        let id = format!("script:{index}");
+    for path in paths {
+        let id = format!("script:{}", path.as_os_str().as_encoded_bytes().escape_ascii());
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         menu.append(&MenuItem::with_id(app, &id, name, true, None::<&str>)?)?;
         scripts.insert(id, path);
@@ -196,7 +202,15 @@ fn refresh(app: &AppHandle) -> Result<()> {
     menu.append(&settings)?;
     menu.append(&MenuItem::with_id(app, "about", &text["about"], true, None::<&str>)?)?;
     menu.append(&MenuItem::with_id(app, "quit", &text["quit"], true, None::<&str>)?)?;
-    if let Some(tray) = app.tray_by_id("main") { tray.set_menu(Some(menu))?; }
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        #[cfg(windows)]
+        {
+            tray.set_menu(Some(menu.clone()))?;
+            *state.tray_menu.lock().unwrap() = Some(menu);
+        }
+        #[cfg(not(windows))]
+        tray.set_menu(Some(menu))?;
+    }
     *state.scripts.lock().unwrap() = scripts;
     Ok(())
 }
@@ -325,14 +339,29 @@ fn main() {
                 if !["en", "zh-CN"].contains(&preferences.language.as_str()) { return Err("Unsupported saved language".into()); }
                 preferences
             } else { Preferences { language: "zh-CN".into() } };
-            app.manage(State { data, preferences: Mutex::new(preferences.clone()), running: Mutex::new(HashSet::new()), children: Mutex::new(Vec::new()), scripts: Mutex::new(HashMap::new()) });
+            app.manage(State {
+                data,
+                preferences: Mutex::new(preferences.clone()),
+                running: Mutex::new(HashSet::new()),
+                children: Mutex::new(Vec::new()),
+                scripts: Mutex::new(HashMap::new()),
+                #[cfg(windows)]
+                tray_menu: Mutex::new(None),
+            });
             if !preferences_path.exists() {
                 save_preferences(&app.state::<State>(), &preferences)
                     .map_err(|error| -> Box<dyn std::error::Error> { error })?;
             }
-            TrayIconBuilder::with_id("main")
+            let tray_builder = TrayIconBuilder::with_id(TRAY_ID)
                 .icon(tauri::image::Image::from_bytes(include_bytes!("../generated/icons/icon.ico"))?)
-                .tooltip("Nookits").show_menu_on_left_click(true)
+                .tooltip("Nookits").show_menu_on_left_click(!cfg!(windows));
+            #[cfg(windows)]
+            let tray_builder = tray_builder.on_tray_icon_event(|tray, event| {
+                if let Err(error) = tray_menu::show_on_click(tray, event) {
+                    eprintln!("{error}");
+                }
+            });
+            let _tray = tray_builder
                 .on_menu_event(|app, event| {
                     if let Err(error) = handle_menu(app, event.id.as_ref()) {
                         if let Ok(mut log) = OpenOptions::new().create(true).append(true).open(app.state::<State>().data.join(RUNTIME_LOG)) {
@@ -341,6 +370,8 @@ fn main() {
                         eprintln!("{error}"); message(app, "error"); let _ = refresh(app);
                     }
                 }).build(app)?;
+            #[cfg(windows)]
+            _tray.with_inner_tray_icon(|tray| tray.set_show_menu_on_right_click(false))?;
             refresh(app.handle())
                 .map_err(|error| -> Box<dyn std::error::Error> { error })?;
             let handle = app.handle().clone();
