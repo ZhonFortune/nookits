@@ -1,0 +1,29 @@
+:root {
+  color-scheme: light dark;
+  font: 15px/1.5 system-ui, sans-serif;
+  background: Canvas;
+  color: CanvasText;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+form { height: 100dvh; display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+main { overflow: auto; padding: 1.5rem; }
+h1 { margin: 0 0 1rem; font-size: 1.5rem; }
+p { margin: 0 0 1rem; }
+img { max-width: 100%; height: auto; border-radius: .5rem; }
+#dialog-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+#dialog-content { contain: layout paint; overflow-wrap: anywhere; }
+.field { display: grid; gap: .35rem; margin: .85rem 0; }
+.checkbox { display: flex; align-items: center; gap: .5rem; }
+input, textarea, select, button { font: inherit; }
+input:not([type="checkbox"]):not([type="radio"]), textarea, select {
+  width: 100%; padding: .45rem .6rem; border: 1px solid GrayText; border-radius: .35rem;
+  color: FieldText; background: Field;
+}
+textarea { resize: vertical; }
+footer { padding: .8rem 1.5rem; border-top: 1px solid color-mix(in srgb, CanvasText 18%, Canvas); }
+.actions { display: flex; justify-content: flex-end; gap: .5rem; }
+button { padding: .45rem .9rem; border: 1px solid GrayText; border-radius: .35rem; cursor: pointer; }
+button[type="submit"] { background: AccentColor; color: AccentColorText; border-color: transparent; }
+#dialog-error { margin: 0 0 .6rem; }

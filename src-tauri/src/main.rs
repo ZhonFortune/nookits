@@ -10,6 +10,7 @@ use tauri_plugin_opener::OpenerExt;
 
 #[cfg(windows)]
 mod tray_menu;
+mod script_dialog;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const INSTALLER_EXIT_ARGUMENT: &str = "--installer-exit";
@@ -25,13 +26,20 @@ fn write_log(output: &mut impl Write, content: &str) -> std::io::Result<()> {
     output.write_all(format!("[{timestamp}] {content}\n").as_bytes())
 }
 
-fn capture_output(input: impl Read + Send + 'static, log: Arc<Mutex<fs::File>>) -> std::thread::JoinHandle<()> {
+fn capture_output(
+    input: impl Read + Send + 'static,
+    log: Arc<Mutex<fs::File>>,
+    handle_line: impl Fn(&str) -> bool + Send + 'static,
+) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         for line in BufReader::new(input).split(b'\n') {
             match line {
                 Ok(line) => {
                     let text = String::from_utf8_lossy(&line);
-                    let _ = write_log(&mut *log.lock().unwrap(), text.trim_end_matches('\r'));
+                    let text = text.trim_end_matches('\r');
+                    if !text.is_empty() && !handle_line(text) {
+                        let _ = write_log(&mut *log.lock().unwrap(), text);
+                    }
                 }
                 Err(error) => {
                     let _ = write_log(&mut *log.lock().unwrap(), &format!("Unable to read script output: {error}"));
@@ -78,6 +86,8 @@ struct State {
     scripts: Mutex<HashMap<String, PathBuf>>,
     #[cfg(windows)]
     tray_menu: Mutex<Option<Menu<tauri::Wry>>>,
+    #[cfg(windows)]
+    tray_click: Mutex<Option<windows_sys::Win32::Foundation::POINT>>,
 }
 
 fn strings(language: &str) -> HashMap<String, String> {
@@ -277,7 +287,7 @@ fn run_script(app: &AppHandle, script: PathBuf) -> Result<()> {
         write_log(&mut log, &format!("Running {}", script_path.display()))?;
         let mut command = Command::new(executable);
         command.arg(runner).arg(&script_path).arg(&data).current_dir(working_dir)
-            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(windows)] {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x08000000);
@@ -288,8 +298,9 @@ fn run_script(app: &AppHandle, script: PathBuf) -> Result<()> {
         Ok(child) => child,
         Err(error) => { state.running.lock().unwrap().remove(&script); return Err(error); }
     };
-    if let Some(pipe) = child.stdout.take() { capture_output(pipe, log.clone()); }
-    if let Some(pipe) = child.stderr.take() { capture_output(pipe, log.clone()); }
+    let dialogs = script_dialog::Client::new(app.clone(), child.stdin.take().expect("piped script input"));
+    if let Some(pipe) = child.stdout.take() { capture_output(pipe, log.clone(), dialogs.output_handler()); }
+    if let Some(pipe) = child.stderr.take() { capture_output(pipe, log.clone(), |_| false); }
     let child = Arc::new(Mutex::new(child));
     state.children.lock().unwrap().push(child.clone());
     let app = app.clone();
@@ -303,6 +314,7 @@ fn run_script(app: &AppHandle, script: PathBuf) -> Result<()> {
                 _ => { let _ = child.kill(); let _ = child.wait(); break false; }
             }
         };
+        drop(dialogs);
         let _ = write_log(&mut *log.lock().unwrap(), &format!("Finished {}: {}", script.display(), if success { "success" } else { "failed or timed out" }));
         app.state::<State>().children.lock().unwrap().retain(|item| !Arc::ptr_eq(item, &child));
         app.state::<State>().running.lock().unwrap().remove(&script);
@@ -363,6 +375,9 @@ fn main() {
         return;
     }
     tauri::Builder::default()
+        .manage(script_dialog::Dialogs::default())
+        .register_uri_scheme_protocol(script_dialog::SCHEME, |_, request| script_dialog::assets(request))
+        .invoke_handler(tauri::generate_handler![script_dialog::finish_script_dialog])
         .plugin(tauri_plugin_single_instance::init(|app, arguments, _| {
             if arguments.iter().skip(1).any(|argument| argument == INSTALLER_EXIT_ARGUMENT) {
                 quit(app);
@@ -393,6 +408,8 @@ fn main() {
                 scripts: Mutex::new(HashMap::new()),
                 #[cfg(windows)]
                 tray_menu: Mutex::new(None),
+                #[cfg(windows)]
+                tray_click: Mutex::new(None),
             });
             if !preferences_path.exists() {
                 save_preferences(&app.state::<State>(), &preferences)
@@ -449,6 +466,11 @@ fn main() {
             });
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("Unable to start Nookits");
+        .build(tauri::generate_context!())
+        .expect("Unable to start Nookits")
+        .run(|_, event| {
+            if let tauri::RunEvent::ExitRequested { code: None, api, .. } = event {
+                api.prevent_exit();
+            }
+        });
 }

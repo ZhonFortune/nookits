@@ -3,7 +3,7 @@ use std::mem::size_of;
 use tauri::{
     menu::ContextMenu,
     tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconEvent},
-    Manager,
+    Manager, PhysicalPosition, PhysicalSize, WebviewWindow,
 };
 use windows_sys::Win32::{
     Foundation::{POINT, RECT},
@@ -66,7 +66,26 @@ fn docked_edge(bar: RECT, monitor: RECT) -> Edge {
     }
 }
 
-fn menu_placement(point: POINT, icon: RECT) -> (i32, i32, u32, RECT) {
+pub(crate) struct Placement {
+    anchor_x: i32,
+    anchor_y: i32,
+    flags: u32,
+    exclusion: RECT,
+    work: Option<RECT>,
+}
+
+fn icon_bounds(rect: tauri::Rect) -> RECT {
+    let origin = rect.position.to_physical::<i32>(1.0);
+    let size = rect.size.to_physical::<i32>(1.0);
+    RECT {
+        left: origin.x,
+        top: origin.y,
+        right: origin.x + size.width,
+        bottom: origin.y + size.height,
+    }
+}
+
+fn menu_placement(point: POINT, icon: RECT) -> Placement {
     let mut monitor = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
@@ -121,7 +140,57 @@ fn menu_placement(point: POINT, icon: RECT) -> (i32, i32, u32, RECT) {
             TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_VERTICAL,
         ),
     };
-    (anchor_x, anchor_y, flags, exclusion)
+    Placement { anchor_x, anchor_y, flags, exclusion, work: has_monitor.then_some(work) }
+}
+
+pub(crate) fn position_dialog(window: &WebviewWindow) -> tauri::Result<()> {
+    let Some(tray) = window.app_handle().tray_by_id(crate::TRAY_ID) else {
+        return window.center();
+    };
+    let Some(rect) = tray.rect()? else {
+        return window.center();
+    };
+    let icon = icon_bounds(rect);
+    let last_click = *window.app_handle().state::<State>().tray_click.lock().unwrap();
+    let point = last_click.filter(|point| {
+        (icon.left..icon.right).contains(&point.x) && (icon.top..icon.bottom).contains(&point.y)
+    }).unwrap_or(POINT {
+        x: icon.left + (icon.right - icon.left) / 2,
+        y: icon.top + (icon.bottom - icon.top) / 2,
+    });
+    let placement = menu_placement(point, icon);
+    let Some(work) = placement.work else { return window.center(); };
+    let Some(monitor) = window.monitor_from_point(f64::from(point.x), f64::from(point.y))? else {
+        return window.center();
+    };
+    let available_width = (work.right - work.left).max(1);
+    let available_height = (work.bottom - work.top).max(1);
+    let scale = monitor.scale_factor();
+    let border = window.outer_size()?;
+    let client = window.inner_size()?;
+    let border_width = border.width.saturating_sub(client.width) as i32;
+    let border_height = border.height.saturating_sub(client.height) as i32;
+    let width = ((crate::script_dialog::WIDTH * scale).round() as i32)
+        .min((available_width - border_width).max(1));
+    let height = ((crate::script_dialog::HEIGHT * scale).round() as i32)
+        .min((available_height - border_height).max(1));
+    let outer_width = width + border_width;
+    let outer_height = height + border_height;
+    let x = if placement.flags & TPM_RIGHTALIGN != 0 {
+        placement.anchor_x - outer_width
+    } else {
+        placement.anchor_x
+    };
+    let y = if placement.flags & TPM_BOTTOMALIGN != 0 {
+        placement.anchor_y - outer_height
+    } else {
+        placement.anchor_y
+    };
+    window.set_position(PhysicalPosition::new(
+        x.clamp(work.left, (work.right - outer_width).max(work.left)),
+        y.clamp(work.top, (work.bottom - outer_height).max(work.top)),
+    ))?;
+    window.set_size(PhysicalSize::new(width as u32, height as u32))
 }
 
 pub(crate) fn show_on_click(tray: &TrayIcon, event: TrayIconEvent) -> tauri::Result<()> {
@@ -150,28 +219,22 @@ pub(crate) fn show_on_click(tray: &TrayIcon, event: TrayIconEvent) -> tauri::Res
         x: position.x as i32,
         y: position.y as i32,
     };
-    let origin = rect.position.to_physical::<i32>(1.0);
-    let size = rect.size.to_physical::<i32>(1.0);
-    let icon = RECT {
-        left: origin.x,
-        top: origin.y,
-        right: origin.x + size.width,
-        bottom: origin.y + size.height,
-    };
+    *tray.app_handle().state::<State>().tray_click.lock().unwrap() = Some(point);
+    let icon = icon_bounds(rect);
     tray.with_inner_tray_icon(move |inner| {
-        let (anchor_x, anchor_y, flags, exclusion) = menu_placement(point, icon);
+        let placement = menu_placement(point, icon);
         let params = TPMPARAMS {
             cbSize: size_of::<TPMPARAMS>() as u32,
-            rcExclude: exclusion,
+            rcExclude: placement.exclusion,
         };
         let window = inner.window_handle();
         unsafe {
             SetForegroundWindow(window);
             TrackPopupMenuEx(
                 native_menu as _,
-                flags | TPM_WORKAREA | TPM_RIGHTBUTTON,
-                anchor_x,
-                anchor_y,
+                placement.flags | TPM_WORKAREA | TPM_RIGHTBUTTON,
+                placement.anchor_x,
+                placement.anchor_y,
                 window,
                 &params,
             );

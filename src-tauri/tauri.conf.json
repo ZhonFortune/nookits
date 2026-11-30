@@ -5,7 +5,7 @@
   "identifier": "com.nookits.app",
   "build": {
     "frontendDist": "generated/frontend",
-    "additionalWatchFolders": ["../scripts/runtime.mjs", "../locales", "../assets/icon.svg", "../assets/example"]
+    "additionalWatchFolders": ["../scripts/runtime.mjs", "../locales", "../assets/icon.svg", "../assets/example", "../assets/dialog"]
   },
   "app": {
     "windows": [],

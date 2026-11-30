@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Nookits</title>
+    <link rel="stylesheet" href="dialog.css">
+    <script src="dialog.js" defer></script>
+  </head>
+  <body>
+    <form id="dialog-form" autocomplete="off">
+      <main>
+        <h1 id="dialog-title"></h1>
+        <p id="dialog-text" hidden></p>
+        <img id="dialog-image" hidden>
+        <div id="dialog-content"></div>
+      </main>
+      <footer>
+        <p id="dialog-error" role="alert" hidden></p>
+        <div class="actions">
+          <button id="dialog-cancel" type="button"></button>
+          <button id="dialog-confirm" type="submit"></button>
+        </div>
+      </footer>
+    </form>
+  </body>
+</html>
