@@ -25,7 +25,7 @@
 - `await main.storage.set(key, value)`：原子替换该键的 JSON 值，保存成功后才返回。
 - `await main.storage.update(key, updater)`：将当前值交给 `updater`，保存并返回新值。发生并发修改时可能重新调用 `updater`，不要在回调内做外部操作或写入存储。
 
-存储键必须为 1–256 UTF-8 字节。值使用 JSON 表示，结构和版本由脚本自行定义。脚本以其相对于脚本目录的路径为标识；重命名或移动脚本不会自动迁移数据或注册。不要直接修改 `.nookits/data` 或在其中保存登录凭据。
+存储键必须为 1–256 UTF-8 字节。值使用 JSON 表示，结构和版本由脚本自行定义。数据文件保留脚本的相对目录，并将 `.js` 替换为 `.json`，例如 `.nookits/scripts/demo/mock.js` 对应 `.nookits/data/demo/mock.json`。重命名或移动脚本不会自动迁移数据或注册。不要直接修改数据文件或在其中保存登录凭据。
 
 ## 后台调度
 

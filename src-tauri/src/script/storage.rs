@@ -32,7 +32,7 @@ impl Storage {
             return Err("Storage keys must be 1–256 UTF-8 bytes.".into());
         }
         let _guard = self.0.lock().unwrap();
-        let path = data.join("data").join(script).join("storage.json");
+        let path = data.join("data").join(script).with_extension("json");
         let mut document: Document = super::read_json(&path)?;
         let value = match request {
             Request::Get { key } => {

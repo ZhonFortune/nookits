@@ -25,7 +25,7 @@ Only run scripts you trust. Console output and uncaught errors appear in `.nooki
 - `await main.storage.set(key, value)` atomically replaces the value and resolves after saving it.
 - `await main.storage.update(key, updater)` passes the current value to `updater`, stores its result, and returns the new value. Concurrent writes can cause the updater to run again. Do not perform external actions or write to storage in an updater.
 
-Keys must be 1–256 UTF-8 bytes. The script defines the JSON structure and its migrations. The script's relative path identifies its data and schedules; moving or renaming the file does not migrate either. Do not edit `.nookits/data` directly or store login credentials there.
+Keys must be 1–256 UTF-8 bytes. The script defines the JSON structure and its migrations. Data files mirror the script's relative path with `.json` in place of `.js`: `.nookits/scripts/demo/mock.js` uses `.nookits/data/demo/mock.json`. Moving or renaming the script does not migrate its data or schedules. Do not edit the data files directly or store login credentials there.
 
 ## Background Scheduling
 
