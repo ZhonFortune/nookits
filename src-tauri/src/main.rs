@@ -3,7 +3,7 @@
 use std::{collections::{HashMap, HashSet}, fs::{self, OpenOptions}, io::{BufRead, BufReader, Read, Write}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::{Arc, Mutex}, time::Duration};
 use notify::Watcher;
 use serde::{Deserialize, Serialize};
-use tauri::{menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu}, tray::TrayIconBuilder, AppHandle, Manager};
+use tauri::{menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu}, tray::TrayIconBuilder, AppHandle, Manager};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use tauri_plugin_opener::OpenerExt;
@@ -16,6 +16,7 @@ const INSTALLER_EXIT_ARGUMENT: &str = "--installer-exit";
 const INSTALLER_REMOVE_USER_DATA_ARGUMENT: &str = "--installer-remove-user-data";
 const DATA_DIRECTORY: &str = ".nookits";
 const SCRIPTS_DIRECTORY: &str = "scripts";
+const MAX_SCRIPT_DIRECTORY_DEPTH: usize = 2;
 const RUNTIME_LOG: &str = "runtime.log";
 const TRAY_ID: &str = "main";
 
@@ -172,23 +173,63 @@ fn initialize_scripts(scripts: &Path, examples: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+fn append_script_items(
+    app: &AppHandle,
+    entries: fs::ReadDir,
+    remaining_depth: usize,
+    scripts: &mut HashMap<String, PathBuf>,
+    append: &dyn Fn(&dyn IsMenuItem<tauri::Wry>) -> tauri::Result<()>,
+) -> tauri::Result<()> {
+    let mut entries: Vec<_> = entries
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let file_type = entry.file_type().ok()?;
+            if file_type.is_symlink() {
+                return None;
+            }
+            let path = entry.path();
+            let is_script = file_type.is_file()
+                && path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("js"));
+            (is_script || (remaining_depth > 0 && file_type.is_dir()))
+                .then(|| (entry.file_name(), path, file_type.is_dir()))
+        })
+        .collect();
+    entries.sort_by_cached_key(|(name, _, _)| (name.to_string_lossy().to_lowercase(), name.clone()));
+
+    for (name, path, is_directory) in entries {
+        if is_directory {
+            let Ok(children) = fs::read_dir(&path) else {
+                continue;
+            };
+            let submenu = Submenu::new(app, name.to_string_lossy(), true)?;
+            let previous_count = scripts.len();
+            append_script_items(app, children, remaining_depth - 1, scripts, &|item| submenu.append(item))?;
+            if scripts.len() > previous_count {
+                append(&submenu)?;
+            }
+            continue;
+        }
+        let id = format!("script:{}", path.as_os_str().as_encoded_bytes().escape_ascii());
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        append(&MenuItem::with_id(app, &id, name, true, None::<&str>)?)?;
+        scripts.insert(id, path);
+    }
+    Ok(())
+}
+
 fn refresh(app: &AppHandle) -> Result<()> {
     let state = app.state::<State>();
     let language = state.preferences.lock().unwrap().language.clone();
     let text = strings(&language);
     let menu = Menu::new(app)?;
-    let mut paths = fs::read_dir(state.data.join(SCRIPTS_DIRECTORY))?
-        .filter_map(|entry| entry.ok()).map(|entry| entry.path())
-        .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("js")))
-        .collect::<Vec<_>>();
-    paths.sort_by_key(|path| path.file_name().map(|name| name.to_string_lossy().to_lowercase()));
     let mut scripts = HashMap::new();
-    for path in paths {
-        let id = format!("script:{}", path.as_os_str().as_encoded_bytes().escape_ascii());
-        let name = path.file_stem().unwrap_or_default().to_string_lossy();
-        menu.append(&MenuItem::with_id(app, &id, name, true, None::<&str>)?)?;
-        scripts.insert(id, path);
-    }
+    append_script_items(
+        app,
+        fs::read_dir(state.data.join(SCRIPTS_DIRECTORY))?,
+        MAX_SCRIPT_DIRECTORY_DEPTH,
+        &mut scripts,
+        &|item| menu.append(item),
+    )?;
     if scripts.is_empty() { menu.append(&MenuItem::new(app, &text["empty"], false, None::<&str>)?)?; }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     menu.append(&MenuItem::with_id(app, "open", &text["openScripts"], true, None::<&str>)?)?;
@@ -225,12 +266,17 @@ fn run_script(app: &AppHandle, script: PathBuf) -> Result<()> {
         let runner = dunce::canonicalize(app.path().resource_dir()?.join("runtime/runtime.mjs"))?;
         let script_path = dunce::canonicalize(&script)?;
         let data = dunce::canonicalize(&state.data)?;
+        let scripts_root = dunce::canonicalize(data.join(SCRIPTS_DIRECTORY))?;
+        if !script_path.starts_with(&scripts_root) || !script_path.is_file() {
+            return Err("Invalid script path".into());
+        }
+        let working_dir = script_path.parent().ok_or("Missing script directory")?;
         let log_path = state.data.join(RUNTIME_LOG);
         if fs::metadata(&log_path).is_ok_and(|meta| meta.len() > 1_048_576) { fs::write(&log_path, b"")?; }
         let mut log = OpenOptions::new().create(true).append(true).open(log_path)?;
         write_log(&mut log, &format!("Running {}", script_path.display()))?;
         let mut command = Command::new(executable);
-        command.arg(runner).arg(&script_path).arg(&data).current_dir(data.join(SCRIPTS_DIRECTORY))
+        command.arg(runner).arg(&script_path).arg(&data).current_dir(working_dir)
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(windows)] {
             use std::os::windows::process::CommandExt;
@@ -376,10 +422,22 @@ fn main() {
                 .map_err(|error| -> Box<dyn std::error::Error> { error })?;
             let handle = app.handle().clone();
             let (sender, receiver) = std::sync::mpsc::channel();
+            let watched_scripts = scripts.clone();
             let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                if event.is_ok() { let _ = sender.send(()); }
+                let Ok(event) = event else { return; };
+                if event.need_rescan()
+                    || (!event.kind.is_access()
+                        && (event.paths.is_empty()
+                            || event.paths.iter().any(|path| {
+                                path.strip_prefix(&watched_scripts).is_ok_and(|relative| {
+                                    relative.components().count() <= MAX_SCRIPT_DIRECTORY_DEPTH + 1
+                                })
+                            })))
+                {
+                    let _ = sender.send(());
+                }
             })?;
-            watcher.watch(&scripts, notify::RecursiveMode::NonRecursive)?;
+            watcher.watch(&scripts, notify::RecursiveMode::Recursive)?;
             std::thread::spawn(move || {
                 let _watcher = watcher;
                 while receiver.recv().is_ok() {
