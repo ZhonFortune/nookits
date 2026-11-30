@@ -1,6 +1,6 @@
 # Nookits 脚本 API
 
-[English](SrciptAPI.md) | 简体中文 · [返回首页](../README_ZHCN.md)
+[English](ScriptAPI.md) | 简体中文 · [返回首页](../README_ZHCN.md)
 
 ## 脚本入口
 

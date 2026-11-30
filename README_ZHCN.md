@@ -29,7 +29,7 @@ async function (main) {
 }
 ```
 
-表单、图片、自定义 HTML 和更多示例见[脚本 API](docs/SrciptAPI_ZHCN.md)。
+表单、图片、自定义 HTML 和更多示例见[脚本 API](docs/ScriptAPI_ZHCN.md)。
 
 ## 本地开发
 

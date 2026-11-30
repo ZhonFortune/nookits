@@ -29,7 +29,7 @@ async function (main) {
 }
 ```
 
-For forms, images, custom HTML, and more examples, see the [Script API](docs/SrciptAPI.md).
+For forms, images, custom HTML, and more examples, see the [Script API](docs/ScriptAPI.md).
 
 ## Local Development
 

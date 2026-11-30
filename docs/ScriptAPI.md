@@ -1,6 +1,6 @@
 # Nookits Script API
 
-English | [简体中文](SrciptAPI_ZHCN.md) · [Home](../README.md)
+English | [简体中文](ScriptAPI_ZHCN.md) · [Home](../README.md)
 
 ## Script Entry Point
 
