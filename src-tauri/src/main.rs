@@ -26,6 +26,12 @@ fn write_log(output: &mut impl Write, content: &str) -> std::io::Result<()> {
     output.write_all(format!("[{timestamp}] {content}\n").as_bytes())
 }
 
+fn runtime_log(data: &Path, content: &str) {
+    if let Ok(mut log) = OpenOptions::new().create(true).append(true).open(data.join(RUNTIME_LOG)) {
+        let _ = write_log(&mut log, content);
+    }
+}
+
 fn capture_output(
     input: impl Read + Send + 'static,
     log: Arc<Mutex<fs::File>>,
@@ -81,9 +87,11 @@ struct Preferences { language: String }
 struct State {
     data: PathBuf,
     preferences: Mutex<Preferences>,
-    running: Mutex<HashSet<PathBuf>>,
+    running: Mutex<HashSet<String>>,
     children: Mutex<Vec<Arc<Mutex<Child>>>>,
     scripts: Mutex<HashMap<String, PathBuf>>,
+    scheduler: script::scheduler::Scheduler,
+    storage: script::storage::Storage,
     #[cfg(windows)]
     tray_menu: Mutex<Option<Menu<tauri::Wry>>>,
     #[cfg(windows)]
@@ -247,6 +255,18 @@ fn refresh(app: &AppHandle) -> Result<()> {
     if scripts.is_empty() { menu.append(&MenuItem::new(app, &text["empty"], false, None::<&str>)?)?; }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     menu.append(&MenuItem::with_id(app, "open", &text["openScripts"], true, None::<&str>)?)?;
+    let background = Submenu::new(app, &text["backgroundTasks"], true)?;
+    let registrations = state.scheduler.menu_entries();
+    if registrations.is_empty() {
+        background.append(&MenuItem::new(app, &text["noBackgroundTasks"], false, None::<&str>)?)?;
+    }
+    for (owner, id) in registrations {
+        let label = format!("{owner} · {id}").replace('&', "&&");
+        let task = Submenu::new(app, label, true)?;
+        task.append(&MenuItem::with_id(app, format!("schedule-remove:{owner}/{id}"), &text["removeBackgroundTask"], true, None::<&str>)?)?;
+        background.append(&task)?;
+    }
+    menu.append(&background)?;
     let settings = Submenu::new(app, &text["settings"], true)?;
     let languages = Submenu::new(app, &text["language"], true)?;
     for (code, label) in [("en", "English"), ("zh-CN", "简体中文")] {
@@ -270,44 +290,95 @@ fn refresh(app: &AppHandle) -> Result<()> {
     Ok(())
 }
 
-fn run_script(app: &AppHandle, script: PathBuf) -> Result<()> {
+fn refresh_later(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Err(error) = refresh(&handle) {
+            runtime_log(&handle.state::<State>().data, &format!("Unable to refresh tray menu: {error}"));
+        }
+    });
+}
+
+fn remove_schedule(app: &AppHandle, owner: &str, id: &str) -> Result<bool> {
     let state = app.state::<State>();
-    if !state.running.lock().unwrap().insert(script.clone()) { message(app, "busy"); return Ok(()); }
+    let removed = state.scheduler.remove(owner, id)?;
+    if removed {
+        runtime_log(&state.data, &format!("Removed schedule {owner}/{id}"));
+        refresh_later(app);
+    }
+    Ok(removed)
+}
+
+fn script_request(app: &AppHandle, owner: &str, trigger: Option<&script::scheduler::Trigger>, method: &str, params: serde_json::Value) -> Result<serde_json::Value> {
+    let state = app.state::<State>();
+    match method {
+        "context" => Ok(serde_json::to_value(trigger.ok_or("No scheduled trigger for this execution.")?)?),
+        "storage" => state.storage.execute(&state.data, owner, serde_json::from_value(params)?),
+        "scheduleRegister" => {
+            let id = state.scheduler.register(owner, serde_json::from_value(params)?)?;
+            refresh_later(app);
+            Ok(id.into())
+        }
+        "scheduleList" => state.scheduler.list(owner),
+        "scheduleRemove" => Ok(remove_schedule(app, owner, &serde_json::from_value::<String>(params)?)?.into()),
+        _ => Err("Unknown script API request.".into()),
+    }
+}
+
+fn run_script(app: &AppHandle, script: PathBuf, scheduled: Option<(String, script::scheduler::Trigger)>) -> Result<bool> {
+    let state = app.state::<State>();
+    let resolve = |path: &Path, name: &str| {
+        dunce::canonicalize(path)
+            .map_err(|error| format!("Unable to locate {name} at {}: {error}", path.display()))
+    };
+    let script_path = resolve(&script, "the selected script")?;
+    let data = dunce::canonicalize(&state.data)?;
+    let scripts_root = dunce::canonicalize(data.join(SCRIPTS_DIRECTORY))?;
+    let relative = script_path.strip_prefix(&scripts_root).map_err(|_| "Invalid script path")?;
+    if !script_path.is_file() {
+        return Err("Invalid script path".into());
+    }
+    let owner = relative.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/");
+    let trigger = match scheduled {
+        Some((expected_owner, trigger)) if expected_owner == owner => Some(trigger),
+        Some(_) => return Err("Scheduled script path no longer matches its registration.".into()),
+        None => None,
+    };
+    if !state.running.lock().unwrap().insert(owner.clone()) { return Ok(false); }
     let result = (|| -> Result<_> {
         let executable = std::env::current_exe()?.parent().ok_or("Missing executable directory")?
             .join(format!("nookits-node{}", std::env::consts::EXE_SUFFIX));
-        let resolve = |path: &Path, name: &str| {
-            dunce::canonicalize(path)
-                .map_err(|error| format!("Unable to locate {name} at {}: {error}", path.display()))
-        };
         let executable = resolve(&executable, "the bundled Node.js runtime")?;
         let runner = resolve(&app.path().resource_dir()?.join("runtime/runtime.mjs"), "the script runner")?;
-        let script_path = resolve(&script, "the selected script")?;
-        let data = dunce::canonicalize(&state.data)?;
-        let scripts_root = dunce::canonicalize(data.join(SCRIPTS_DIRECTORY))?;
-        if !script_path.starts_with(&scripts_root) || !script_path.is_file() {
-            return Err("Invalid script path".into());
-        }
         let working_dir = script_path.parent().ok_or("Missing script directory")?;
         let log_path = state.data.join(RUNTIME_LOG);
         if fs::metadata(&log_path).is_ok_and(|meta| meta.len() > 1_048_576) { fs::write(&log_path, b"")?; }
         let mut log = OpenOptions::new().create(true).append(true).open(log_path)?;
-        write_log(&mut log, &format!("Running {}", script_path.display()))?;
+        let execution = trigger.as_ref().map_or_else(|| script_path.display().to_string(), |trigger| {
+            format!("{} (schedule {})", script_path.display(), trigger.id)
+        });
+        write_log(&mut log, &format!("Running {execution}"))?;
         let mut command = Command::new(executable);
         command.arg(runner).arg(&script_path).arg(&data).current_dir(working_dir)
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        if trigger.is_some() { command.arg("scheduled"); }
         #[cfg(windows)] {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x08000000);
         }
-        Ok((command.spawn()?, Arc::new(Mutex::new(log))))
+        Ok((command.spawn()?, Arc::new(Mutex::new(log)), execution))
     })();
-    let (mut child, log) = match result {
+    let (mut child, log, execution) = match result {
         Ok(child) => child,
-        Err(error) => { state.running.lock().unwrap().remove(&script); return Err(error); }
+        Err(error) => { state.running.lock().unwrap().remove(&owner); return Err(error); }
     };
     let dialogs = script::dialog::Client::new(app.clone(), child.stdin.take().expect("piped script input"));
-    if let Some(pipe) = child.stdout.take() { capture_output(pipe, log.clone(), dialogs.output_handler()); }
+    if let Some(pipe) = child.stdout.take() {
+        let (handle, owner, trigger) = (app.clone(), owner.clone(), trigger.clone());
+        capture_output(pipe, log.clone(), dialogs.output_handler(move |method, params| {
+            script_request(&handle, &owner, trigger.as_ref(), method, params)
+        }));
+    }
     if let Some(pipe) = child.stderr.take() { capture_output(pipe, log.clone(), |_| false); }
     let child = Arc::new(Mutex::new(child));
     state.children.lock().unwrap().push(child.clone());
@@ -318,21 +389,27 @@ fn run_script(app: &AppHandle, script: PathBuf) -> Result<()> {
             let mut child = child.lock().unwrap();
             match child.try_wait() {
                 Ok(Some(status)) => break status.success(),
-                Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(200)),
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    drop(child);
+                    std::thread::sleep(Duration::from_millis(200));
+                }
                 _ => { let _ = child.kill(); let _ = child.wait(); break false; }
             }
         };
         drop(dialogs);
-        let _ = write_log(&mut *log.lock().unwrap(), &format!("Finished {}: {}", script.display(), if success { "success" } else { "failed or timed out" }));
-        app.state::<State>().children.lock().unwrap().retain(|item| !Arc::ptr_eq(item, &child));
-        app.state::<State>().running.lock().unwrap().remove(&script);
-        if !success { message(&app, "scriptError"); }
+        let _ = write_log(&mut *log.lock().unwrap(), &format!("Finished {execution}: {}", if success { "success" } else { "failed or timed out" }));
+        let state = app.state::<State>();
+        state.children.lock().unwrap().retain(|item| !Arc::ptr_eq(item, &child));
+        let manual = trigger.is_none();
+        state.scheduler.execution_finished(&state.running, owner, trigger);
+        if !success && manual { message(&app, "scriptError"); }
     });
-    Ok(())
+    Ok(true)
 }
 
 fn quit(app: &AppHandle) {
     if let Some(state) = app.try_state::<State>() {
+        state.scheduler.stop();
         for child in state.children.lock().unwrap().iter() {
             let mut child = child.lock().unwrap();
             let _ = child.kill();
@@ -360,9 +437,13 @@ fn handle_menu(app: &AppHandle, id: &str) -> Result<()> {
                 save_preferences(&state, &preferences)?;
                 *state.preferences.lock().unwrap() = preferences;
                 refresh(app)?;
+            } else if let Some((owner, id)) = id.strip_prefix("schedule-remove:").and_then(|key| key.rsplit_once('/')) {
+                remove_schedule(app, owner, id)?;
             } else {
                 let script = state.scripts.lock().unwrap().get(id).cloned();
-                if let Some(script) = script { run_script(app, script)?; }
+                if let Some(script) = script {
+                    if !state.scheduler.run_manual(app, script)? { message(app, "busy"); }
+                }
             }
         }
     }
@@ -409,6 +490,8 @@ fn main() {
                 preferences
             } else { Preferences { language: "zh-CN".into() } };
             app.manage(State {
+                scheduler: script::scheduler::Scheduler::open(&data),
+                storage: script::storage::Storage::default(),
                 data,
                 preferences: Mutex::new(preferences.clone()),
                 running: Mutex::new(HashSet::new()),
@@ -463,6 +546,8 @@ fn main() {
                 }
             })?;
             watcher.watch(&scripts, notify::RecursiveMode::Recursive)?;
+            let scheduler_handle = app.handle().clone();
+            std::thread::spawn(move || script::scheduler::Scheduler::run(scheduler_handle));
             std::thread::spawn(move || {
                 let _watcher = watcher;
                 while receiver.recv().is_ok() {

@@ -2245,6 +2245,7 @@ dependencies = [
  "chrono",
  "dirs 6.0.0",
  "dunce",
+ "fastrand",
  "notify",
  "serde",
  "serde_json",
@@ -2254,6 +2255,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
+ "tempfile",
  "windows-sys 0.61.2",
 ]
 

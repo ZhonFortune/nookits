@@ -9,7 +9,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use tauri::{
     http::{Request, Response}, webview::NewWindowResponse, AppHandle, Manager, WebviewUrl,
     WebviewWindow, WebviewWindowBuilder, WindowEvent,
@@ -18,8 +18,8 @@ use tauri::{
 pub(crate) const WIDTH: f64 = 460.0;
 pub(crate) const HEIGHT: f64 = 500.0;
 pub(crate) const SCHEME: &str = "nookits-dialog";
-const FRAME_PREFIX: &str = "\x1eNOOKITS_DIALOG ";
-const MAX_REQUEST_BYTES: usize = 1024 * 1024;
+const FRAME_PREFIX: &str = "\x1eNOOKITS_REQUEST ";
+const MAX_FRAME_BYTES: usize = 1024 * 1024 + 1024;
 const MAX_RESULT_BYTES: usize = 64 * 1024;
 const MAX_FIELDS: usize = 32;
 static NEXT_DIALOG: AtomicU64 = AtomicU64::new(1);
@@ -68,11 +68,8 @@ enum FieldType {
 }
 
 impl Options {
-    fn parse(payload: &str) -> Result<Self, &'static str> {
-        if payload.len() > MAX_REQUEST_BYTES {
-            return Err("Dialog request exceeds 1 MiB.");
-        }
-        let options: Self = serde_json::from_str(payload).map_err(|_| "Invalid dialog options.")?;
+    fn parse(payload: Value) -> Result<Self, &'static str> {
+        let options: Self = serde_json::from_value(payload).map_err(|_| "Invalid dialog options.")?;
         if options.title.trim().is_empty() || options.title.chars().count() > 120
             || options.html.as_ref().is_some_and(|html| html.trim().is_empty())
             || (options.html.is_some() && !options.fields.is_empty())
@@ -103,7 +100,7 @@ impl Options {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Reply {
-    Success { value: Option<Map<String, Value>> },
+    Success { value: Value },
     Failure { error: String },
 }
 
@@ -113,10 +110,36 @@ impl Reply {
     }
 }
 
+#[derive(Deserialize)]
+struct RequestFrame {
+    id: String,
+    method: String,
+    params: Value,
+}
+
+#[derive(Serialize)]
+struct ReplyFrame {
+    id: String,
+    #[serde(flatten)]
+    reply: Reply,
+}
+
+#[derive(Clone)]
+struct Responder {
+    id: String,
+    channel: Sender<ReplyFrame>,
+}
+
+impl Responder {
+    fn send(&self, reply: Reply) {
+        let _ = self.channel.send(ReplyFrame { id: self.id.clone(), reply });
+    }
+}
+
 struct Session {
     label: String,
     owner: Arc<AtomicBool>,
-    reply: Sender<Reply>,
+    reply: Responder,
 }
 
 #[derive(Default)]
@@ -131,7 +154,7 @@ fn take_session(app: &AppHandle, matches: impl FnOnce(&Session) -> bool) -> Opti
 pub(crate) struct Client {
     app: AppHandle,
     owner: Arc<AtomicBool>,
-    reply: Sender<Reply>,
+    reply: Sender<ReplyFrame>,
 }
 
 impl Client {
@@ -149,13 +172,28 @@ impl Client {
         Self { app, owner: Arc::new(AtomicBool::new(true)), reply }
     }
 
-    pub(crate) fn output_handler(&self) -> impl Fn(&str) -> bool + Send + 'static {
+    pub(crate) fn output_handler(
+        &self,
+        execute: impl Fn(&str, Value) -> crate::Result<Value> + Send + 'static,
+    ) -> impl Fn(&str) -> bool + Send + 'static {
         let app = self.app.clone();
         let owner = self.owner.clone();
-        let reply = self.reply.clone();
+        let channel = self.reply.clone();
         move |line| {
             let Some(payload) = line.strip_prefix(FRAME_PREFIX) else { return false; };
-            match Options::parse(payload) {
+            if payload.len() > MAX_FRAME_BYTES || !owner.load(Ordering::Acquire) {
+                return true;
+            }
+            let Ok(RequestFrame { id, method, params }) = serde_json::from_str(payload) else { return true; };
+            let reply = Responder { id, channel: channel.clone() };
+            if method != "dialog" {
+                reply.send(match execute(&method, params) {
+                    Ok(value) => Reply::Success { value },
+                    Err(error) => Reply::error(error.to_string()),
+                });
+                return true;
+            }
+            match Options::parse(params) {
                 Ok(options) => {
                     let handle = app.clone();
                     let owner = owner.clone();
@@ -164,14 +202,14 @@ impl Client {
                         if owner.load(Ordering::Acquire) {
                             let failure = response.clone();
                             if let Err(error) = show(&handle, options, owner, response) {
-                                let _ = failure.send(Reply::error(error));
+                                failure.send(Reply::error(error));
                             }
                         }
                     }).is_err() {
-                        let _ = reply.send(Reply::error("Unable to open the dialog."));
+                        reply.send(Reply::error("Unable to open the dialog."));
                     }
                 }
-                Err(error) => { let _ = reply.send(Reply::error(error)); }
+                Err(error) => reply.send(Reply::error(error)),
             }
             true
         }
@@ -193,7 +231,7 @@ impl Drop for Client {
     }
 }
 
-fn show(app: &AppHandle, options: Options, owner: Arc<AtomicBool>, reply: Sender<Reply>) -> Result<(), String> {
+fn show(app: &AppHandle, options: Options, owner: Arc<AtomicBool>, reply: Responder) -> Result<(), String> {
     if app.state::<Dialogs>().0.lock().unwrap().is_some() {
         return Err("Another script dialog is already open.".into());
     }
@@ -234,7 +272,7 @@ fn show(app: &AppHandle, options: Options, owner: Arc<AtomicBool>, reply: Sender
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::Destroyed) {
             if let Some(session) = take_session(&handle, |session| session.label == for_close) {
-                let _ = session.reply.send(Reply::Success { value: None });
+                session.reply.send(Reply::Success { value: Value::Null });
             }
         }
     });
@@ -257,20 +295,20 @@ pub(crate) fn finish_script_dialog(window: WebviewWindow, value: Value) -> Resul
     if serde_json::to_vec(&value).map_err(|error| error.to_string())?.len() > MAX_RESULT_BYTES {
         return Err("resultTooLarge".into());
     }
-    let value = match value {
-        Value::Null => None,
+    match &value {
+        Value::Null => {},
         Value::Object(fields) if fields.values().all(|field| {
             field.is_string() || field.as_array().is_some_and(|items| items.iter().all(Value::is_string))
-        }) => Some(fields),
+        }) => {},
         _ => return Err("Invalid form result.".into()),
-    };
+    }
     let session = take_session(window.app_handle(), |session| session.label == window.label())
         .ok_or("This dialog is no longer open.")?;
     if let Err(error) = window.destroy() {
         *window.app_handle().state::<Dialogs>().0.lock().unwrap() = Some(session);
         return Err(error.to_string());
     }
-    let _ = session.reply.send(Reply::Success { value });
+    session.reply.send(Reply::Success { value });
     Ok(())
 }
 

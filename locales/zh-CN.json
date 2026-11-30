@@ -1,5 +1,8 @@
 {
   "openScripts": "打开脚本目录",
+  "backgroundTasks": "后台任务",
+  "noBackgroundTasks": "暂无后台任务",
+  "removeBackgroundTask": "移除此注册",
   "settings": "设置",
   "language": "语言",
   "autostart": "开机启动",

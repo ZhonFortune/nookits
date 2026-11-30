@@ -1,5 +1,8 @@
 {
   "openScripts": "Open scripts folder",
+  "backgroundTasks": "Background tasks",
+  "noBackgroundTasks": "No background tasks",
+  "removeBackgroundTask": "Remove registration",
   "settings": "Settings",
   "language": "Language",
   "autostart": "Launch at login",

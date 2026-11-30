@@ -13,8 +13,51 @@ Choose **Open scripts folder** from the tray menu and save a `.js` file there. I
 | `main.scriptPath` | Absolute path to this script file. |
 | `main.require(id)` | Loads Node.js modules. Relative paths resolve from this script file. |
 | `main.dialog(options)` | Opens a dialog next to the tray. Await it to receive the result. |
+| `main.storage` | Reads and writes persistent JSON data for the current script. |
+| `main.scheduler` | Registers, lists, and removes schedules for the current script. |
+| `main.trigger` | `{ id, handler, payload, scheduledAt }` in scheduled runs; `undefined` in tray runs. |
 
 Only run scripts you trust. Console output and uncaught errors appear in `.nookits/runtime.log`. Each script has five minutes to finish, including time spent waiting for a dialog.
+
+## Persistent Storage
+
+- `await main.storage.get(key)` returns the stored JSON value, or `undefined` for a missing key. A stored `null` is returned as `null`.
+- `await main.storage.set(key, value)` atomically replaces the value and resolves after saving it.
+- `await main.storage.update(key, updater)` passes the current value to `updater`, stores its result, and returns the new value. Concurrent writes can cause the updater to run again. Do not perform external actions or write to storage in an updater.
+
+Keys must be 1–256 UTF-8 bytes. The script defines the JSON structure and its migrations. The script's relative path identifies its data and schedules; moving or renaming the file does not migrate either. Do not edit `.nookits/scriptData` directly or store login credentials there.
+
+## Background Scheduling
+
+Manual-only scripts can keep their original function entry point. To register background work, use an object with `run` and `handlers`. The tray calls `run(main)`. When a registration is due, Nookits starts a separate process and calls only the named `handlers[name](main, payload)`.
+
+```javascript
+({
+  async run(main) {
+    await main.scheduler.register({
+      id: 'sample',
+      handler: 'record',
+      payload: { key: 'runs' },
+      rule: { type: 'randomInterval', minMs: 60_000, maxMs: 120_000 },
+    });
+  },
+  handlers: {
+    async record(main, { key }) {
+      await main.storage.update(key, (count) => (count ?? 0) + 1);
+    },
+  },
+})
+```
+
+| Rule | Behavior |
+| --- | --- |
+| `{ type: 'once', at: '2027-01-01T01:00:00Z' }` | Attempts one run at an RFC 3339 timestamp. If Nookits was closed, it attempts the run after startup. The registration is removed before launch. |
+| `{ type: 'daily', time: '09:00:00', utcOffsetMinutes: 480 }` | Runs daily at a fixed UTC offset, defaulting to `0`; it does not follow daylight saving time. Runs missed while Nookits was closed are skipped. |
+| `{ type: 'randomInterval', minMs: 60_000, maxMs: 120_000 }` | Samples once at registration and once after each execution finishes. Bounds are inclusive, from one second through 365 days. Persisted due times survive restarts, but interrupted executions are not replayed. |
+
+`await main.scheduler.register({ id, handler, payload, rule })` returns the ID and replaces any registration with the same ID for that script. IDs and handler names accept 1–80 ASCII letters, digits, `.`, `_`, or `-`; omitted `payload` defaults to `null`. `await main.scheduler.list()` returns the current script's registrations with `nextRunAt`, which is `null` while a random-interval execution is in progress. `await main.scheduler.remove(id)` returns `true` after removing and saving an existing registration, or `false` if it does not exist.
+
+Users can also remove any registration in the tray's **Background tasks** menu. Removing a registration prevents future launches but does not stop an active execution. Manual and scheduled executions of the same script do not overlap. Schedules trigger only while Nookits runs. Active registrations are saved in `.nookits/cronThreads.json`; execution history stays in `runtime.log`. Manage registrations through the API or tray rather than editing the file. Each script API request accepts up to 1 MiB of JSON parameters.
 
 ## Dialog Options
 
